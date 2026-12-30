@@ -101,6 +101,16 @@ jobs:
           free -h
           df -h /mnt
 
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            build_dir/toolchain-*
+            staging_dir/toolchain-*
+          key: tc-${{ hashFiles('toolchain/**', 'include/toolchain/**', 'rules.mk') }}
+          restore-keys: |
+            tc-
+
       - name: Build firmware
         timeout-minutes: 330
         run: make -j3 V=w
