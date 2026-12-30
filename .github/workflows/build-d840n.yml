@@ -81,8 +81,18 @@ jobs:
       - name: Download sources
         run: make -j$(nproc) download || make -j1 download V=s
 
+      - name: Add swap (avoid OOM kill during toolchain/llvm build)
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=8192
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile || true
+          sudo swapon /mnt/swapfile || true
+          free -h
+          df -h /mnt
+
       - name: Build firmware
-        run: make -j$(nproc) V=s || make -j1 V=s
+        timeout-minutes: 330
+        run: make -j3 V=w
 
       - name: Collect artifacts
         run: |
