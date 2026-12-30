@@ -47,6 +47,17 @@ jobs:
           fi
           ls -l scripts/feeds scripts/command_all.sh scripts/package-metadata.pl
 
+      - name: Restore files missing from repo (gitignore casualties)
+        run: |
+          mkdir -p tools/missing-macros/src/bin
+          for f in makeinfo help2man; do
+            if [ ! -s tools/missing-macros/src/bin/$f ]; then
+              curl -fsSL -o tools/missing-macros/src/bin/$f https://raw.githubusercontent.com/openwrt/openwrt/openwrt-25.12/tools/missing-macros/src/bin/$f
+            fi
+          done
+          chmod +x tools/missing-macros/src/bin/*
+          ls -l tools/missing-macros/src/bin/
+
       - name: Set default PON mode
         run: |
           MODE="${{ github.event.inputs.pon_mode }}"
