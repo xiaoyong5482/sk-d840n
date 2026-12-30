@@ -57,6 +57,17 @@ jobs:
           done
           chmod +x tools/missing-macros/src/bin/*
           ls -l tools/missing-macros/src/bin/
+          mkdir -p files/firmware
+          if [ ! -s files/firmware/regulatory.db ]; then
+            sudo apt-get install -y wireless-regdb >/dev/null 2>&1 || true
+            if [ -f /lib/firmware/regulatory.db ]; then
+              cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s files/firmware/
+            else
+              ( cd /tmp && apt-get download wireless-regdb && dpkg-deb -x wireless-regdb*.deb /tmp/regdb )
+              cp /tmp/regdb/lib/firmware/regulatory.db /tmp/regdb/lib/firmware/regulatory.db.p7s files/firmware/
+            fi
+          fi
+          ls -l files/firmware/
 
       - name: Set default PON mode
         run: |
