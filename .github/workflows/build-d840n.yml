@@ -36,7 +36,9 @@ jobs:
       - name: Fix file modes and restore feeds script
         run: |
           chmod -R u+rwX .
-          find . -path ./.git -prune -o -type f \\( -name '*.sh' -o -name '*.pl' -o -name '*.py' \\) -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.pl' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.py' -exec chmod +x {} + 2>/dev/null || true
           chmod +x config/*.sh scripts/* 2>/dev/null || true
           if [ ! -f scripts/feeds ]; then
             curl -fsSL -o scripts/feeds https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/scripts/feeds \
