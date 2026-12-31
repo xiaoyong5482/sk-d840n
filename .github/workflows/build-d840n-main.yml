@@ -1,0 +1,130 @@
+name: Build SK-D840N (main zxboot-ubi)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pon_mode:
+        description: 'Default PON mode baked into pon.config (gpon / xgpon / keep)'
+        required: false
+        default: 'gpon'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+
+      - name: Fix file modes and restore feeds script
+        run: |
+          chmod -R u+rwX .
+          find . -path ./.git -prune -o -type f -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.pl' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.py' -exec chmod +x {} + 2>/dev/null || true
+          chmod +x config/*.sh scripts/* 2>/dev/null || true
+          if [ ! -f scripts/feeds ]; then
+            curl -fsSL -o scripts/feeds https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/scripts/feeds \
+              || curl -fsSL -o scripts/feeds https://raw.githubusercontent.com/openwrt/openwrt/openwrt-25.12/scripts/feeds
+            chmod +x scripts/feeds
+          fi
+          ls -l scripts/feeds scripts/command_all.sh scripts/package-metadata.pl
+
+      - name: Restore files missing from repo (gitignore casualties)
+        run: |
+          mkdir -p tools/missing-macros/src/bin
+          for f in makeinfo help2man; do
+            if [ ! -s tools/missing-macros/src/bin/$f ]; then
+              curl -fsSL -o tools/missing-macros/src/bin/$f https://raw.githubusercontent.com/openwrt/openwrt/openwrt-25.12/tools/missing-macros/src/bin/$f
+            fi
+          done
+          chmod +x tools/missing-macros/src/bin/*
+          ls -l tools/missing-macros/src/bin/
+          mkdir -p files/firmware
+          if [ ! -s files/firmware/regulatory.db ]; then
+            sudo apt-get install -y wireless-regdb >/dev/null 2>&1 || true
+            if [ -f /lib/firmware/regulatory.db ]; then
+              cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s files/firmware/
+            else
+              ( cd /tmp && apt-get download wireless-regdb && dpkg-deb -x wireless-regdb*.deb /tmp/regdb )
+              cp /tmp/regdb/lib/firmware/regulatory.db /tmp/regdb/lib/firmware/regulatory.db.p7s files/firmware/
+            fi
+          fi
+          ls -l files/firmware/
+
+      - name: Set default PON mode
+        run: |
+          MODE="${{ github.event.inputs.pon_mode }}"
+          echo "requested pon_mode=$MODE"
+          if [ "$MODE" != "keep" ]; then
+            sed -i "s/option mode '.*'/option mode '$MODE'/" package/zte/zte-pon-tools/files/pon.config
+          fi
+          grep -n "option mode" package/zte/zte-pon-tools/files/pon.config
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure target
+        run: |
+          printf 'CONFIG_TARGET_zte=y\nCONFIG_TARGET_zte_zx279133=y\nCONFIG_TARGET_zte_zx279133_DEVICE_skyworth_sk-d840n=y\n' > .config
+          make defconfig
+          grep -E 'CONFIG_TARGET_zte|DEVICE_skyworth|CONFIG_PACKAGE_zte-pon-tools|CONFIG_PACKAGE_kmod-zte-npu-pon' .config
+
+      - name: Download sources
+        run: make -j$(nproc) download || make -j1 download V=s
+
+      - name: Add swap (avoid OOM kill during toolchain/llvm build)
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=8192
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile || true
+          sudo swapon /mnt/swapfile || true
+          free -h
+          df -h /mnt
+
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            build_dir/toolchain-*
+            staging_dir/toolchain-*
+          key: tc-main-${{ hashFiles('toolchain/**', 'include/toolchain/**', 'rules.mk') }}
+          restore-keys: |
+            tc-main-
+            tc-
+
+      - name: Build firmware
+        timeout-minutes: 330
+        run: make -j3 V=w
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp -v bin/targets/zte/zx279133/* out/ 2>/dev/null || true
+          ls -la out
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk-d840n-main-zxboot-ubi
+          path: out/*
+          retention-days: 14
