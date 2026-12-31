@@ -125,7 +125,7 @@ define Device/skyworth_sk-d840n
   KERNEL_SUFFIX := .uImage
   KERNEL_SIZE := 8192k
   KERNEL_DEPENDS += $$(TOPDIR)/scripts/skd840n-mkgzip.py
-  FILESYSTEMS := jffs2
+  FILESYSTEMS := jffs2-128k
   BLOCKSIZE := 128k
   PAGESIZE := 2048
   IMAGES := rootfs.jffs2 sysupgrade.bin
