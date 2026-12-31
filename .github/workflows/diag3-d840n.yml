@@ -37,18 +37,17 @@ jobs:
           echo "=== .config ==="
           cat .config
 
-      - name: Dump image devices
+      - name: Dump make database
         run: |
-          echo "=== grep TARGET_DEVICES def ==="
-          grep -rn 'TARGET_DEVICES' include/*.mk target/linux/Makefile 2>/dev/null | head -20
-          echo "=== make -C target/linux/zte/image DUMP=1 (head) ==="
-          make -C target/linux/zte/image DUMP=1 TOPDIR=$PWD TOPLEVEL=$PWD > /tmp/dumpimg.txt 2>/tmp/dumperr.txt || true
-          wc -l /tmp/dumpimg.txt
-          echo "--- stderr ---"
-          head -20 /tmp/dumperr.txt
-          echo "=== device names ==="
-          grep -n -E '^define |Device[^ ]*:' /tmp/dumpimg.txt | head -30
-          echo "=== sk-d840n block ==="
-          grep -n -i -A25 'sk-d840n' /tmp/dumpimg.txt | head -80
-          echo "=== IMAGES lines ==="
-          grep -n 'IMAGES' /tmp/dumpimg.txt | head -20
+          echo "=== TARGET_DEVICES / IMAGES from -p ==="
+          make -C target/linux/zte/image -pn TOPDIR=$PWD TOPLEVEL=$PWD > /tmp/db.txt 2>/tmp/dberr.txt || true
+          wc -l /tmp/db.txt; head -10 /tmp/dberr.txt
+          grep -n -E '^(TARGET_DEVICES|IMAGES|FILESYSTEMS|KERNEL|KERNEL_NAME|KERNEL_SUFFIX|DEVICE_NAME|SUPPORTED_DEVICES)[ ]*[:?+]?=' /tmp/db.txt | head -40
+          echo "=== device var block ==="
+          grep -n 'skyworth_sk-d840n' /tmp/db.txt | head -30
+          echo "=== Define block for device ==="
+          awk '/^define Device\/skyworth_sk-d840n/{f=1} f{print} f&&/^endef/{exit}' /tmp/db.txt | head -40
+          echo "=== include image.mk IMAGES eval ==="
+          sed -n '990,1030p' include/image.mk
+          echo "=== pon-onus d840n ==="
+          awk '/Device\/skyworth_sk-d840n/,/TARGET_DEVICES \+=/' target/linux/zte/image/pon-onus.mk | head -40
