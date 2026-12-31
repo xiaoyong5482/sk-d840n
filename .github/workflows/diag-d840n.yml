@@ -1,0 +1,59 @@
+name: Diag SK-D840N image info
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: 7.3-pon-max-jffs2
+          fetch-depth: 1
+
+      - name: Fix file modes and restore feeds script
+        run: |
+          chmod -R u+rwX .
+          find . -path ./.git -prune -o -type f -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.pl' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.py' -exec chmod +x {} + 2>/dev/null || true
+          chmod +x config/*.sh scripts/* 2>/dev/null || true
+          if [ ! -f scripts/feeds ]; then
+            curl -fsSL -o scripts/feeds https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/scripts/feeds
+            chmod +x scripts/feeds
+          fi
+          ls target/linux/zte/image/
+
+      - name: Prepare tmpinfo and dump device info
+        run: |
+          make -s prepare-tmpinfo 2>&1 | tail -20
+          echo "=== dump images (sk-d840n) ==="
+          ./scripts/dump-target-info.pl images 2>/dev/null | grep -i -A3 'sk-d840n' || echo "NO sk-d840n in dump images"
+          echo "=== targetinfo profile block ==="
+          if [ -f tmp/.targetinfo ]; then
+            grep -n -A40 'Target-Profile: DEVICE_skyworth_sk-d840n' tmp/.targetinfo | head -60
+          else
+            echo "no tmp/.targetinfo"
+          fi
+          echo "=== targetinfo d840n grep ==="
+          grep -n 'sk-d840n' tmp/.targetinfo | head -20 || true
+          ls -la tmp/ | head -20
+
+      - name: Configure fragment then dry-run image
+        run: |
+          make defconfig >/dev/null 2>&1 || true
+          ./scripts/configure-skd840n-pon.sh 2>&1 | tail -5
+          echo "=== .config target lines ==="
+          grep -E 'CONFIG_TARGET_DEVICE|CONFIG_TARGET_PROFILE|CONFIG_TARGET_zte_zx279133_DEVICE|CONFIG_TARGET_ROOTFS|CONFIG_TARGET_PER_DEVICE' .config || true
+          echo "=== profile metadata ==="
+          if [ -f tmp/.config-target.in ]; then
+            grep -n -B2 -A6 'skyworth_sk-d840n' tmp/.config-target.in | head -60
+          fi
+          echo "=== dry run target/linux install ==="
+          make -n target/linux/install 2>&1 | grep -E 'buildimage|root\.jffs2|sysupgrade|Image/Build|image/' | head -40 || true
