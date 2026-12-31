@@ -1,0 +1,40 @@
+name: Diag5 SK-D840N image dry-run (with .config)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7.3-pon-max-jffs2
+
+      - name: Fix modes and feeds
+        run: |
+          chmod -R u+rwX . || true
+          if [ ! -f scripts/feeds ]; then
+            for u in https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/scripts/feeds https://raw.githubusercontent.com/openwrt/openwrt/openwrt-25.12/scripts/feeds; do
+              curl -fsSL "$u" -o scripts/feeds && break
+            done
+          fi
+          chmod +x scripts/feeds 2>/dev/null || true
+
+      - name: Configure
+        run: |
+          cp configs/skd840n-pon.config .config
+          ./scripts/configure-skd840n-pon.sh >/dev/null 2>&1 || true
+          grep -cE "^CONFIG_TARGET_zte_zx279133_DEVICE_skyworth_sk-d840n=y" .config || true
+
+      - name: Dry run with .config loaded
+        run: |
+          sed -i '1i -include $(TOPDIR)/.config' target/linux/zte/image/Makefile
+          make -C target/linux/zte/image -n install BOARD=zte SUBTARGET=zx279133 KERNEL_PATCHVER=7.3 TOPDIR=$PWD TOPLEVEL=$PWD > /tmp/i.txt 2>/tmp/e.txt || true
+          echo "lines: $(wc -l < /tmp/i.txt)"
+          echo "=== sysupgrade/rootfs/uImage hits ==="
+          grep -nE "sysupgrade|rootfs\.jffs2|\.uImage|skd840n-mkgzip|append-metadata" /tmp/i.txt | cut -c1-220 | head -25
+          echo "=== bin dir refs ==="
+          grep -oE "bin/targets/zte/zx279133/[A-Za-z0-9_.-]+" /tmp/i.txt | sort -u | head -10
+          echo "=== err tail ==="
+          tail -4 /tmp/e.txt
