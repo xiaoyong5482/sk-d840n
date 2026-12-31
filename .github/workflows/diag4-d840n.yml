@@ -1,0 +1,49 @@
+name: Diag4 SK-D840N image dry-run
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: source ref
+        required: false
+        default: 7.3-pon-max-jffs2
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Fix file modes and restore feeds script
+        run: |
+          chmod -R u+rwX . || true
+          if [ ! -f scripts/feeds ]; then
+            for u in https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/scripts/feeds https://raw.githubusercontent.com/openwrt/openwrt/openwrt-25.12/scripts/feeds; do
+              curl -fsSL "$u" -o scripts/feeds && break
+            done
+          fi
+          chmod +x scripts/feeds scripts/*.sh scripts/*.pl 2>/dev/null || true
+
+      - name: Configure target
+        run: |
+          cp configs/skd840n-pon.config .config 2>/dev/null || true
+          ./scripts/configure-skd840n-pon.sh || true
+          grep -E "^CONFIG_TARGET_(zte|PROFILE)|DEVICE_skyworth_sk-d840n" .config | head -10
+
+      - name: Dry run image install
+        run: |
+          echo "=== FILESYSTEMS line in pon-onus.mk ==="
+          grep -n "FILESYSTEMS" target/linux/zte/image/pon-onus.mk || true
+          echo "=== make -n install in image dir ==="
+          make -C target/linux/zte/image -n install TARGET_BUILD= TOPDIR=$PWD TOPLEVEL=$PWD > /tmp/img.txt 2>/tmp/imgerr.txt || true
+          wc -l /tmp/img.txt
+          echo "=== grep image targets ==="
+          grep -nE "sysupgrade|rootfs\.jffs2|uImage|skd840n-mkgzip|append-metadata" /tmp/img.txt | cut -c1-200 | head -20
+          echo "=== tail ==="
+          tail -5 /tmp/imgerr.txt
