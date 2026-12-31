@@ -1,0 +1,54 @@
+name: Diag3 image DUMP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: 7.3-pon-max-jffs2
+          fetch-depth: 1
+
+      - name: Fix file modes
+        run: |
+          chmod -R u+rwX .
+          find . -path ./.git -prune -o -type f -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
+          find . -path ./.git -prune -o -type f -name '*.pl' -exec chmod +x {} + 2>/dev/null || true
+          chmod +x scripts/* config/*.sh 2>/dev/null || true
+
+      - name: Minimal .config
+        run: |
+          cp configs/skd840n-pon.config .config
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_skyworth_sk-d840n=y
+          CONFIG_TARGET_PROFILE="DEVICE_skyworth_sk-d840n"
+          CONFIG_TARGET_ROOTFS_JFFS2=y
+          EOF
+          echo "=== .config ==="
+          cat .config
+
+      - name: Dump image devices
+        run: |
+          echo "=== grep TARGET_DEVICES def ==="
+          grep -rn 'TARGET_DEVICES' include/*.mk target/linux/Makefile 2>/dev/null | head -20
+          echo "=== make -C target/linux/zte/image DUMP=1 (head) ==="
+          make -C target/linux/zte/image DUMP=1 TOPDIR=$PWD TOPLEVEL=$PWD > /tmp/dumpimg.txt 2>/tmp/dumperr.txt || true
+          wc -l /tmp/dumpimg.txt
+          echo "--- stderr ---"
+          head -20 /tmp/dumperr.txt
+          echo "=== device names ==="
+          grep -n -E '^define |Device[^ ]*:' /tmp/dumpimg.txt | head -30
+          echo "=== sk-d840n block ==="
+          grep -n -i -A25 'sk-d840n' /tmp/dumpimg.txt | head -80
+          echo "=== IMAGES lines ==="
+          grep -n 'IMAGES' /tmp/dumpimg.txt | head -20
