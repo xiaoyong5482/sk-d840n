@@ -22,6 +22,14 @@ esac
 ROOT_HASH='$6$d840nroot$96Dr2VUSdrMnl6P0cZi7.UMJGnGy.nbI.uNjnkwx0N8t73YhSKj.yBeUsJiMc0CxvtFCYQwXkFWdtxxdmnKkz1'
 
 # --- LAN: 192.168.3.240/24 ------------------------------------------------
+# board.d/02_network normally creates the lan section; recreate it if the
+# board detection did not run (e.g. failsafe boot).
+[ -f /etc/config/network ] || : > /etc/config/network
+if ! uci -q get network.lan >/dev/null 2>&1; then
+	uci set network.lan='interface'
+	uci set network.lan.device='br-lan'
+	uci set network.lan.proto='static'
+fi
 uci -q set network.lan.ipaddr='192.168.3.240'
 uci -q set network.lan.netmask='255.255.255.0'
 uci -q set network.lan.ip6assign='60'
@@ -54,6 +62,9 @@ uci set network.wan6.reqprefix='auto'
 uci set network.wan6.norelease='1'
 
 # --- system: hostname / timezone / NTP / log ------------------------------
+# The image ships no /etc/config/system at all, so create the section first.
+[ -f /etc/config/system ] || : > /etc/config/system
+uci -q get system.@system[0] >/dev/null 2>&1 || uci add system system >/dev/null
 uci -q set system.@system[0].hostname='SK-D840N'
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].zonename='Asia/Shanghai'

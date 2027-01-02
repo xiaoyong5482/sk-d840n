@@ -1,0 +1,40 @@
+#!/bin/sh
+# SK-D840N first-boot setup (idempotent, runs once via uci-defaults).
+#
+# Only board-specific firmware fixes live here. LAN/WAN addressing, the
+# management password and the LuCI/rpcd repair are applied by
+# 99-sk-d840n-defaults, which runs right after this script.
+
+board="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+[ -n "$board" ] || board="$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n1)"
+case "$board" in
+	skyworth,sk-d840n|skyworth_sk-d840n|zte,133) ;;
+	*) exit 0 ;;
+esac
+
+# ---- rpcd ucode scripts must NOT be world-writable, else rpcd silently
+#      skips them and LuCI RPC methods go "Object not found".
+chmod 0755 /usr/share/rpcd/ucode/luci* 2>/dev/null
+# wireguard is intentionally excluded from this build; drop any stale RPC.
+rm -f /usr/share/rpcd/ucode/luci.wireguard 2>/dev/null
+
+# ---- WAN firewall zone (create only if none named "wan" exists).
+has_wan=0
+for z in $(uci show firewall 2>/dev/null | sed -n 's/^firewall\.\([^.]*\)\.name=wan$/\1/p'); do
+	has_wan=1
+done
+if [ "$has_wan" -eq 0 ]; then
+	zn=$(uci -q add firewall zone 2>/dev/null)
+	if [ -n "$zn" ]; then
+		uci set firewall."$zn".name='wan'
+		uci set firewall."$zn".network='wan wan6'
+		uci set firewall."$zn".input='REJECT'
+		uci set firewall."$zn".output='ACCEPT'
+		uci set firewall."$zn".forward='REJECT'
+		uci set firewall."$zn".masq='1'
+		uci set firewall."$zn".mtu_fix='1'
+	fi
+fi
+uci commit firewall 2>/dev/null
+
+exit 0
