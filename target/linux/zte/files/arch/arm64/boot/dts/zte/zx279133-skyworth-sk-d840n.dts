@@ -257,6 +257,17 @@
 	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_HIGH>;
 };
 
+/*
+ * BOSA management bus: use the SoC hardware I2C0 controller on the OEM
+ * p0-6/p0-7 pads instead of i2c-gpio. The board has no external pull-up
+ * resistors, so the bit-banged bus stays stuck low; the hardware
+ * controller drives the pads itself (same as the OEM 4.19 firmware,
+ * which probes zx_i2c 14f03000.i2c and exposes it as /dev/i2c-0).
+ */
+&i2c0 {
+	status = "okay";
+};
+
 &spifc {
 	spi-max-frequency = <50000000>;
 	status = "okay";
