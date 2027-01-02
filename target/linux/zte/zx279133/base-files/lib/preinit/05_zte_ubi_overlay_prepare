@@ -23,6 +23,31 @@ zte_ubi_ensure_nodes() {
 	done
 }
 
+# Create a UBI volume while leaving a small pool of free LEBs behind.
+# `ubimkvol -m` consumes every remaining LEB, which leaves UBIFS without any
+# spare PEB to commit a transaction: the overlay then mounts read-only and
+# every write is lost on reboot (seen on SK-D840N, 1537 LEBs total).
+zte_ubimkvol_reserve() {
+	local dev="$1" name="$2" avail leb reserve bytes
+
+	avail="$(cat "/sys/class/ubi/${dev}/avail_eraseblocks" 2>/dev/null)"
+	leb="$(cat "/sys/class/ubi/${dev}/eraseblock_size" 2>/dev/null)"
+	case "$avail" in ''|*[!0-9]*) avail=0 ;; esac
+	case "$leb" in ''|*[!0-9]*) leb=0 ;; esac
+
+	if [ "$avail" -gt 0 ] && [ "$leb" -gt 0 ]; then
+		reserve=$((avail / 16))
+		[ "$reserve" -gt 64 ] && reserve=64
+		[ "$reserve" -lt 8 ] && reserve=8
+		if [ "$avail" -gt "$reserve" ]; then
+			bytes=$(( (avail - reserve) * leb ))
+			ubimkvol "/dev/$dev" -N "$name" -s "$bytes" >/dev/null 2>&1 && return 0
+		fi
+	fi
+
+	ubimkvol "/dev/$dev" -N "$name" -m >/dev/null 2>&1
+}
+
 do_zte_ubi_overlay_prepare() {
 	local board mtd_idx has_rootfs_data has_rootfs vol_cnt vname avail data_vol
 	local f mig_mnt=/tmp/.zte_ubi_mig mig_bak=/tmp/.zte_ubi_sysupgrade.tgz
@@ -34,6 +59,10 @@ do_zte_ubi_overlay_prepare() {
 		board="$(tr '\0' '\n' < /proc/device-tree/compatible | head -n1)"
 	fi
 	[ "$board" = "zte,zx279133-sr1010" ] && return 0
+	# SK-D840N uses raw jffs2 on mtd5; never touch UBI on this board.
+	case "$board" in
+		skyworth,sk-d840n|skyworth_sk-d840n|zte,133) return 0 ;;
+	esac
 
 	mtd_idx="$(sed -n 's/^mtd\([0-9]\+\):.*"\(ubi\|rootfs_data\)"$/\1/p' /proc/mtd 2>/dev/null | head -n1)"
 	[ -n "$mtd_idx" ] || return 0
@@ -71,7 +100,7 @@ do_zte_ubi_overlay_prepare() {
 		# Never format/detach; only create rootfs_data in free space if absent.
 		if [ "$has_rootfs_data" -eq 0 ] && [ -c /dev/ubi0 ] && command -v ubimkvol >/dev/null 2>&1; then
 			echo "zx279133-preinit: creating missing rootfs_data volume on shared ubi0..." > /dev/kmsg
-			ubimkvol /dev/ubi0 -N rootfs_data -m >/dev/null 2>&1 || true
+			zte_ubimkvol_reserve ubi0 rootfs_data >/dev/null 2>&1 || true
 		fi
 		zte_ubi_ensure_nodes
 		return 0
@@ -87,7 +116,7 @@ do_zte_ubi_overlay_prepare() {
 		fi
 		ubiattach -m "$mtd_idx" -d 0 >/dev/null 2>&1
 		zte_ubi_ensure_nodes
-		[ -c /dev/ubi0 ] && ubimkvol /dev/ubi0 -N rootfs_data -m >/dev/null 2>&1 || true
+		[ -c /dev/ubi0 ] && zte_ubimkvol_reserve ubi0 rootfs_data >/dev/null 2>&1 || true
 	elif [ "$vol_cnt" -eq 1 ]; then
 		avail="$(cat /sys/class/ubi/ubi0/avail_eraseblocks 2>/dev/null)"
 		case "$avail" in
@@ -103,7 +132,7 @@ do_zte_ubi_overlay_prepare() {
 				umount "$mig_mnt" 2>/dev/null || true
 			fi
 			if ubirmvol /dev/ubi0 -N rootfs_data >/dev/null 2>&1; then
-				ubimkvol /dev/ubi0 -N rootfs_data -m >/dev/null 2>&1 || true
+				zte_ubimkvol_reserve ubi0 rootfs_data >/dev/null 2>&1 || true
 			fi
 			zte_ubi_ensure_nodes
 			data_vol=""

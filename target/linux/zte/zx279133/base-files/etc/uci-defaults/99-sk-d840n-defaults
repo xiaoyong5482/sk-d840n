@@ -1,0 +1,129 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# SK-D840N first-boot defaults.
+#
+# The SK-D840N layout does not preserve configuration across sysupgrade
+# (zte_skd840n_jffs2_do_upgrade explicitly warns about it), so every flash
+# starts from stock image defaults: LAN 192.168.1.1, no WAN, no DHCPv4 server
+# and a LuCI/rpcd setup that cannot log in. Re-apply the known-good
+# configuration here so a freshly flashed unit comes up on 192.168.3.240 with
+# working LuCI, DHCP and the PPPoE/VLAN42 WAN stack.
+
+[ -f /etc/openwrt_release ] || exit 0
+
+board="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+[ -n "$board" ] || board="$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n1)"
+case "$board" in
+	skyworth,sk-d840n|skyworth_sk-d840n|zte,133) ;;
+	*) exit 0 ;;
+esac
+
+ROOT_HASH='$6$d840nroot$96Dr2VUSdrMnl6P0cZi7.UMJGnGy.nbI.uNjnkwx0N8t73YhSKj.yBeUsJiMc0CxvtFCYQwXkFWdtxxdmnKkz1'
+
+# --- LAN: 192.168.3.240/24 ------------------------------------------------
+uci -q set network.lan.ipaddr='192.168.3.240'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q set network.lan.ip6assign='60'
+
+# --- WAN: pon.42 (VLAN 42) + PPPoE + DHCPv6 -------------------------------
+uci -q delete network.pon_vlan42
+uci -q delete network.wan
+uci -q delete network.wan6
+
+uci set network.pon_vlan42='device'
+uci set network.pon_vlan42.name='pon.42'
+uci set network.pon_vlan42.type='8021q'
+uci set network.pon_vlan42.ifname='pon'
+uci set network.pon_vlan42.vid='42'
+
+uci set network.wan='interface'
+uci set network.wan.device='pon.42'
+uci set network.wan.proto='pppoe'
+uci set network.wan.username='13196905482'
+uci set network.wan.password='326985'
+uci set network.wan.ipv6='1'
+uci set network.wan.peerdns='1'
+uci set network.wan.mtu='1492'
+
+uci set network.wan6='interface'
+uci set network.wan6.device='@wan'
+uci set network.wan6.proto='dhcpv6'
+uci set network.wan6.reqaddress='try'
+uci set network.wan6.reqprefix='auto'
+uci set network.wan6.norelease='1'
+
+# --- system: hostname / timezone / NTP / log ------------------------------
+uci -q set system.@system[0].hostname='SK-D840N'
+uci -q set system.@system[0].timezone='CST-8'
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].log_size='64'
+uci -q delete system.ntp
+uci set system.ntp='timeserver'
+uci set system.ntp.enabled='1'
+uci set system.ntp.enable_server='0'
+uci add_list system.ntp.server='ntp.aliyun.com'
+uci add_list system.ntp.server='cn.pool.ntp.org'
+uci add_list system.ntp.server='time.cloudflare.com'
+
+# --- wireless: the board has no radio, but LuCI still calls uci.get ------
+[ -f /etc/config/wireless ] || : > /etc/config/wireless
+
+# --- board.json: luci-rpc.getBoardJSON needs it --------------------------
+cat > /etc/board.json <<-'EOF'
+{
+	"model": {
+		"id": "skyworth,sk-d840n",
+		"name": "Skyworth SK-D840N"
+	},
+	"network": {
+		"lan": {
+			"device": "br-lan",
+			"protocol": "static"
+		}
+	}
+}
+EOF
+
+# --- rpcd: the stock image ships "$p$root", which this rpcd cannot verify -
+if uci -q get rpcd.@login[0] >/dev/null 2>&1; then
+	uci set rpcd.@login[0].username='root'
+	uci set rpcd.@login[0].password="$ROOT_HASH"
+else
+	uci add rpcd login >/dev/null
+	uci set rpcd.@login[-1].username='root'
+	uci set rpcd.@login[-1].password="$ROOT_HASH"
+fi
+
+# Keep SSH and LuCI passwords identical.
+if grep -q '^root:' /etc/shadow 2>/dev/null; then
+	sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" /etc/shadow
+fi
+
+# --- ACL: luci-mod-network-config is missing the "uci state" read grant --
+mkdir -p /usr/share/rpcd/acl.d
+cat > /usr/share/rpcd/acl.d/99-sk-d840n-uci-state.json <<-'EOF'
+{
+	"luci-mod-network-config": {
+		"description": "SK-D840N: allow LuCI to read UCI state",
+		"read": {
+			"uci": [ "state" ]
+		}
+	}
+}
+EOF
+
+uci -q commit network
+uci -q commit system
+uci -q commit rpcd
+
+# --- DHCPv4: the trimmed dnsmasq has no DHCP server logic ----------------
+if [ -x /etc/init.d/dhcp4lan ]; then
+	/etc/init.d/dhcp4lan enable
+fi
+
+/etc/init.d/system reload >/dev/null 2>&1
+/etc/init.d/rpcd restart >/dev/null 2>&1
+/etc/init.d/uhttpd restart >/dev/null 2>&1
+
+exit 0

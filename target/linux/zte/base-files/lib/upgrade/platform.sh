@@ -528,6 +528,32 @@ zte_find_ubi_vol() {
 	return 1
 }
 
+# Create a UBI volume while leaving a small pool of free LEBs behind.
+# `ubimkvol -m` consumes every remaining LEB, which leaves UBIFS without any
+# spare PEB to commit a transaction: the overlay then mounts read-only and
+# every write is lost on reboot (seen on SK-D840N, 1537 LEBs total).
+# Reserve ~1/16 of the free space (clamped to 8..64 LEBs) so UBIFS can commit.
+zte_ubimkvol_reserve() {
+	local dev="$1" name="$2" avail leb reserve bytes
+
+	avail="$(cat "/sys/class/ubi/${dev}/avail_eraseblocks" 2>/dev/null)"
+	leb="$(cat "/sys/class/ubi/${dev}/eraseblock_size" 2>/dev/null)"
+	case "$avail" in ''|*[!0-9]*) avail=0 ;; esac
+	case "$leb" in ''|*[!0-9]*) leb=0 ;; esac
+
+	if [ "$avail" -gt 0 ] && [ "$leb" -gt 0 ]; then
+		reserve=$((avail / 16))
+		[ "$reserve" -gt 64 ] && reserve=64
+		[ "$reserve" -lt 8 ] && reserve=8
+		if [ "$avail" -gt "$reserve" ]; then
+			bytes=$(( (avail - reserve) * leb ))
+			ubimkvol "/dev/$dev" -N "$name" -s "$bytes" >/dev/null 2>&1 && return 0
+		fi
+	fi
+
+	ubimkvol "/dev/$dev" -N "$name" -m >/dev/null 2>&1
+}
+
 zte_ubi_reset_overlay() {
 	local mtd_idx ubidev rootvol rootblk ubivol avail mnt=/tmp/zte_overlay
 
@@ -574,7 +600,7 @@ zte_ubi_reset_overlay() {
 
 	ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 	if [ -z "$ubivol" ]; then
-		ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1 || true
+		zte_ubimkvol_reserve "$ubidev" rootfs_data >/dev/null 2>&1 || true
 		ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 	fi
 
@@ -593,7 +619,7 @@ zte_ubi_reset_overlay() {
 	if [ "$avail" -gt 0 ]; then
 		v "Expanding rootfs_data on $ubidev (+${avail} free LEBs)..."
 		ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1 || true
-		if ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1; then
+		if zte_ubimkvol_reserve "$ubidev" rootfs_data >/dev/null 2>&1; then
 			ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 		fi
 		[ -n "$ubivol" ] || {
@@ -605,7 +631,7 @@ zte_ubi_reset_overlay() {
 	mkdir -p "$mnt"
 	if ! mount -t ubifs "/dev/$ubivol" "$mnt" 2>/dev/null; then
 		ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1 || true
-		if ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1; then
+		if zte_ubimkvol_reserve "$ubidev" rootfs_data >/dev/null 2>&1; then
 			ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 		fi
 		if [ -z "$ubivol" ] || ! mount -t ubifs "/dev/$ubivol" "$mnt" 2>/dev/null; then
@@ -682,6 +708,123 @@ zte_plugin_reset_overlay() {
 	rmdir "$mnt"
 }
 
+# ---------------------------------------------------------------------------
+# SK-D840N / jffs2 whole-partition layout:
+#   legacy gzip uImage @ kernel + bare dtb @ dtb + whole-partition jffs2 @ root
+#   (no kernel1 slot, no ubi volume).  sysupgrade writes all three MTDs in
+#   place.  Config cannot be preserved across a whole-partition jffs2 reflash,
+#   so this layout must be upgraded with `sysupgrade -n` (first-boot script
+#   98-skd840n-setup re-applies management password / PPPoE skeleton).
+# ---------------------------------------------------------------------------
+zte_skd840n_is_jffs2_layout() {
+	[ -n "$(find_mtd_index root)" ] &&
+	[ -n "$(find_mtd_index dtb)" ] &&
+	[ -n "$(find_mtd_index kernel)" ] &&
+	[ -z "$(find_mtd_index kernel1)" ] &&
+	[ -z "$(find_mtd_index ubi)" ]
+}
+
+zte_skd840n_jffs2_check_image() {
+	local img="$1" magic
+
+	# verify member magics by streaming them out of the tar (no RAM extraction)
+	magic="$(tar -xf "$img" -O sysupgrade-zx279133/root 2>/dev/null | od -An -tx1 -N2 | tr -d ' \n')"
+	[ "$magic" = "8519" ] || {
+		v "root is not a jffs2 image (magic $magic)"
+		return 1
+	}
+	magic="$(tar -xf "$img" -O sysupgrade-zx279133/kernel 2>/dev/null | od -An -tx1 -N4 | tr -d ' \n')"
+	[ "$magic" = "27051956" ] || {
+		v "kernel is not a uImage (magic $magic)"
+		return 1
+	}
+	magic="$(tar -xf "$img" -O sysupgrade-zx279133/dtb 2>/dev/null | od -An -tx1 -N4 | tr -d ' \n')"
+	[ "$magic" = "d00dfeed" ] || {
+		v "dtb is not a FDT blob (magic $magic)"
+		return 1
+	}
+
+	# rootfs must fit the root partition
+	local rsz psz
+	rsz="$(tar -xf "$img" -O sysupgrade-zx279133/root 2>/dev/null | wc -c)"
+	psz="$(cat "/sys/class/mtd/mtd$(find_mtd_index root)/size" 2>/dev/null)"
+	if [ -n "$rsz" ] && [ -n "$psz" ] && [ "$rsz" -gt "$psz" ]; then
+		v "rootfs image ($rsz) exceeds root partition ($psz)"
+		return 1
+	fi
+	return 0
+}
+
+zte_skd840n_jffs2_do_upgrade() {
+	local img="$1" tmp ridx didx kidx
+
+	[ "$SAVE_CONFIG" -eq 1 ] &&
+		v "jffs2 layout: configuration is NOT preserved; first boot re-applies defaults (use sysupgrade -n to avoid the backup attempt)"
+
+	ridx="$(find_mtd_index root)"
+	didx="$(find_mtd_index dtb)"
+	kidx="$(find_mtd_index kernel)"
+	[ -n "$ridx" ] && [ -n "$didx" ] && [ -n "$kidx" ] || {
+		v "root/dtb/kernel MTD partitions not found"
+		return 1
+	}
+
+	tmp="/tmp/skd840n-upg"
+	rm -rf "$tmp"
+	mkdir -p "$tmp" || return 1
+
+	# rootfs: stream member straight into the flash (no RAM copy)
+	v "erasing root (mtd$ridx)"
+	flash_erase "/dev/mtd$ridx" 0 0 || {
+		v "root erase failed; firmware unchanged"
+		return 1
+	}
+	v "writing rootfs.jffs2"
+	tar -xf "$img" -O sysupgrade-zx279133/root 2>/dev/null | nandwrite -p "/dev/mtd$ridx" - || {
+		v "root write failed"
+		return 1
+	}
+	sync
+
+	# dtb: tiny member, buffer in tmp then write
+	v "erasing dtb (mtd$didx)"
+	flash_erase "/dev/mtd$didx" 0 0 || {
+		v "dtb erase failed"
+		return 1
+	}
+	v "writing dtb"
+	tar -xf "$img" -O sysupgrade-zx279133/dtb 2>/dev/null > "$tmp/dtb" || {
+		v "dtb extract failed"
+		return 1
+	}
+	nandwrite -p "/dev/mtd$didx" "$tmp/dtb" || {
+		v "dtb write failed"
+		return 1
+	}
+	sync
+
+	# kernel: stream member into tmp then write
+	v "erasing kernel (mtd$kidx)"
+	flash_erase "/dev/mtd$kidx" 0 0 || {
+		v "kernel erase failed"
+		return 1
+	}
+	v "writing kernel uImage"
+	tar -xf "$img" -O sysupgrade-zx279133/kernel 2>/dev/null > "$tmp/kernel" || {
+		v "kernel extract failed"
+		return 1
+	}
+	nandwrite -p "/dev/mtd$kidx" "$tmp/kernel" || {
+		v "kernel write failed"
+		return 1
+	}
+	sync
+
+	rm -rf "$tmp"
+	v "SK-D840N jffs2 layout flashed: root/dtb/kernel"
+	return 0
+}
+
 platform_check_image() {
 	case "$(zte_board_name)" in
 		zte,zx279133-sr1010)
@@ -701,6 +844,8 @@ platform_check_image() {
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_platform_check "$(zte_board_name)" "$1"
+			elif zte_skd840n_is_jffs2_layout; then
+				zte_skd840n_jffs2_check_image "$1"
 			elif command -v zte-fwslot >/dev/null 2>&1; then
 				zte-fwslot check "$1"
 			else
@@ -740,6 +885,11 @@ platform_do_upgrade() {
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_upgrade "$1"
+			elif zte_skd840n_is_jffs2_layout; then
+				zte_skd840n_jffs2_do_upgrade "$1" || {
+					v "jffs2 layout flash failed"
+					return 1
+				}
 			elif command -v zte-fwslot >/dev/null 2>&1; then
 				zte-fwslot flash "$1" || {
 					v "firmware flash failed; the running slot is unchanged"
