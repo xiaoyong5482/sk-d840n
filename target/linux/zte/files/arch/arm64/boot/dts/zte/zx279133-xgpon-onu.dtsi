@@ -19,7 +19,7 @@
 	aliases {
 		serial0 = &uart0;
 		watchdog0 = &watchdog0;
-		i2c0 = &pon_i2c;
+		i2c0 = &i2c0;
 	};
 
 	chosen {
@@ -68,6 +68,13 @@
 	};
 
 	/* Optical management I2C bus on OEM p0-6 (SCL) / p0-7 (SDA) pads. */
+	/*
+	 * Legacy bit-banged BOSA bus. Kept for reference only: the SK-D840N
+	 * board has no external pull-ups on p0-6/p0-7, so i2c-gpio cannot
+	 * release the bus (SCL/SDA read back low even as inputs). The OEM
+	 * firmware drives the same pads with the SoC hardware I2C0
+	 * controller, which is what &i2c0 (aliases i2c0) now provides.
+	 */
 	pon_i2c: i2c-pon {
 		compatible = "i2c-gpio";
 		#address-cells = <1>;
@@ -75,6 +82,7 @@
 		scl-gpios = <&gpio0 7 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		sda-gpios = <&gpio0 8 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		i2c-gpio,delay-us = <5>;
+		status = "disabled";
 	};
 
 	thermal-zones {
